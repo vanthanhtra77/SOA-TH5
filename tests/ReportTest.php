@@ -5,9 +5,11 @@ namespace Tests;
 use App\Models\OrderReport;
 use App\Models\ProductReport;
 use App\Models\ReportSnapshot;
+use Laravel\Lumen\Testing\DatabaseTransactions;
 
 class ReportTest extends TestCase
 {
+    use DatabaseTransactions;
     protected string $validToken = 'valid-test-token';
     protected string $invalidToken = 'invalid-test-token';
 
@@ -279,7 +281,57 @@ class ReportTest extends TestCase
     }
 
     /**
-     * Test 15: Endpoint kiểm tra trạng thái sức khỏe /health
+     * Test 15: Luồng TH6 - POST /reports/orders & POST /reports/products với danh sách {product_id, total_sold, revenue, cost}
+     */
+    public function test_th6_create_order_and_product_reports_with_items(): void
+    {
+        $items = [
+            ['product_id' => 1, 'total_sold' => 2, 'revenue' => 59980000, 'cost' => 42000000],
+            ['product_id' => 3, 'total_sold' => 1, 'revenue' => 2150000, 'cost' => 1500000],
+        ];
+
+        $this->post('/reports/orders', [
+            'order_id' => 1,
+            'auto_create_product_reports' => false,
+            'items' => $items,
+        ], ['Authorization' => 'Bearer ' . $this->validToken]);
+
+        $this->assertResponseStatus(201);
+        $orderRep = json_decode($this->response->getContent(), true);
+        $this->assertTrue($orderRep['success']);
+        $this->assertEquals(62130000, $orderRep['data']['total_revenue']);
+        $this->assertEquals(43500000, $orderRep['data']['total_cost']);
+        $this->assertEquals(18630000, $orderRep['data']['total_profit']);
+        $orderReportId = $orderRep['data']['id'];
+
+        $this->post('/reports/products', [
+            'order_report_id' => $orderReportId,
+            'items' => $items,
+        ], ['Authorization' => 'Bearer ' . $this->validToken]);
+
+        $this->assertResponseStatus(201);
+        $prodRep = json_decode($this->response->getContent(), true);
+        $this->assertTrue($prodRep['success']);
+        $this->assertEquals(2, $prodRep['total']);
+        $this->assertEquals(17980000, $prodRep['data'][0]['profit']);
+    }
+
+    /**
+     * Test 16: Không cho phép lập báo cáo đơn hàng cho đơn đã bị hủy (cancelled)
+     */
+    public function test_cannot_create_order_report_for_cancelled_order(): void
+    {
+        // Mock Order #4 có status = cancelled
+        $this->post('/reports/orders', [
+            'order_id' => 4,
+        ], ['Authorization' => 'Bearer ' . $this->validToken]);
+
+        $this->assertResponseStatus(422);
+        $this->seeJson(['success' => false]);
+    }
+
+    /**
+     * Test 17: Endpoint kiểm tra trạng thái sức khỏe /health
      */
     public function test_health_check_endpoint(): void
     {

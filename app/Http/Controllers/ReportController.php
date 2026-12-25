@@ -88,7 +88,11 @@ class ReportController extends Controller
 
     /**
      * POST /reports/products
-     * Tạo báo cáo sản phẩm mới dựa trên dữ liệu từ dịch vụ quản lý sản phẩm và quản lý đơn hàng
+     * Tạo báo cáo sản phẩm mới.
+     * Hỗ trợ 3 chế độ:
+     *  1. Danh sách items[] theo đề TH6: { order_report_id?, items: [{ product_id, total_sold, revenue, cost? }, ...] }
+     *  2. Một sản phẩm kèm tham số trực tiếp (TH6): { order_report_id?, product_id, total_sold, revenue, cost? }
+     *  3. Tự động tổng hợp từ Product Service & Order Service (TH5): { product_id, order_report_id? }
      *
      * @param Request $request
      * @return JsonResponse
@@ -96,6 +100,125 @@ class ReportController extends Controller
      */
     public function storeProductReport(Request $request): JsonResponse
     {
+        // Chế độ 1 (TH6): Danh sách báo cáo sản phẩm (items[])
+        if ($request->has('items') && is_array($request->input('items'))) {
+            $this->validate($request, [
+                'order_report_id' => 'nullable|integer|exists:orders_reports,id',
+                'items' => 'required|array|min:1',
+                'items.*.product_id' => 'required|integer|min:1',
+                'items.*.total_sold' => 'required|integer|min:0',
+                'items.*.revenue' => 'required|numeric|min:0',
+                'items.*.cost' => 'nullable|numeric|min:0',
+            ], [
+                'items.required' => 'Danh sách báo cáo sản phẩm (items) là bắt buộc.',
+                'items.min' => 'Danh sách phải có ít nhất 1 sản phẩm.',
+                'items.*.product_id.required' => 'Mã sản phẩm (product_id) là bắt buộc.',
+                'items.*.total_sold.required' => 'Số lượng đã bán (total_sold) là bắt buộc.',
+                'items.*.revenue.required' => 'Doanh thu (revenue) là bắt buộc.',
+            ]);
+
+            $orderReportId = $request->input('order_report_id');
+            $created = [];
+
+            foreach ($request->input('items') as $item) {
+                $productId = (int) $item['product_id'];
+                $totalSold = (int) $item['total_sold'];
+                $revenue = round((float) $item['revenue'], 2);
+                $cost = (isset($item['cost']) && $item['cost'] !== '')
+                    ? round((float) $item['cost'], 2)
+                    : round($revenue * 0.70, 2);
+                $profit = round($revenue - $cost, 2);
+
+                if ($orderReportId) {
+                    $report = ProductReport::updateOrCreate(
+                        [
+                            'order_report_id' => (int) $orderReportId,
+                            'product_id' => $productId,
+                        ],
+                        [
+                            'total_sold' => $totalSold,
+                            'revenue' => $revenue,
+                            'cost' => $cost,
+                            'profit' => $profit,
+                        ]
+                    );
+                } else {
+                    $report = ProductReport::create([
+                        'order_report_id' => null,
+                        'product_id' => $productId,
+                        'total_sold' => $totalSold,
+                        'revenue' => $revenue,
+                        'cost' => $cost,
+                        'profit' => $profit,
+                    ]);
+                }
+
+                $created[] = $report;
+            }
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Tạo danh sách báo cáo sản phẩm thành công.',
+                'total' => count($created),
+                'data' => $created,
+            ], 201);
+        }
+
+        // Chế độ 2 (TH6): Một sản phẩm kèm tham số tính toán trực tiếp (total_sold, revenue, cost)
+        if ($request->has('total_sold') || $request->has('revenue')) {
+            $this->validate($request, [
+                'product_id' => 'required|integer|min:1',
+                'order_report_id' => 'nullable|integer|exists:orders_reports,id',
+                'total_sold' => 'required|integer|min:0',
+                'revenue' => 'required|numeric|min:0',
+                'cost' => 'nullable|numeric|min:0',
+            ], [
+                'product_id.required' => 'Mã sản phẩm (product_id) là bắt buộc.',
+                'total_sold.required' => 'Số lượng đã bán (total_sold) là bắt buộc.',
+                'revenue.required' => 'Doanh thu (revenue) là bắt buộc.',
+            ]);
+
+            $productId = (int) $request->input('product_id');
+            $orderReportId = $request->input('order_report_id');
+            $totalSold = (int) $request->input('total_sold');
+            $revenue = round((float) $request->input('revenue'), 2);
+            $cost = ($request->has('cost') && $request->input('cost') !== null && $request->input('cost') !== '')
+                ? round((float) $request->input('cost'), 2)
+                : round($revenue * 0.70, 2);
+            $profit = round($revenue - $cost, 2);
+
+            if ($orderReportId) {
+                $report = ProductReport::updateOrCreate(
+                    [
+                        'order_report_id' => (int) $orderReportId,
+                        'product_id' => $productId,
+                    ],
+                    [
+                        'total_sold' => $totalSold,
+                        'revenue' => $revenue,
+                        'cost' => $cost,
+                        'profit' => $profit,
+                    ]
+                );
+            } else {
+                $report = ProductReport::create([
+                    'order_report_id' => null,
+                    'product_id' => $productId,
+                    'total_sold' => $totalSold,
+                    'revenue' => $revenue,
+                    'cost' => $cost,
+                    'profit' => $profit,
+                ]);
+            }
+
+            return response()->json([
+                'success' => true,
+                'message' => "Tạo báo cáo cho sản phẩm (ID = {$productId}) thành công.",
+                'data' => $report,
+            ], 201);
+        }
+
+        // Chế độ 3 (TH5 gốc): Tự động gọi Product Service & Order Service tổng hợp số liệu
         $this->validate($request, [
             'product_id' => 'required|integer|min:1',
             'order_report_id' => 'nullable|integer',
@@ -248,7 +371,11 @@ class ReportController extends Controller
 
     /**
      * POST /reports/orders
-     * Tạo báo cáo đơn hàng mới dựa trên dữ liệu từ dịch vụ quản lý đơn hàng
+     * Tạo báo cáo đơn hàng mới.
+     * Hỗ trợ 2 chế độ:
+     *  1. Theo đề TH6: gửi order_id kèm danh sách items: [{ product_id, total_sold, revenue, cost? }, ...]
+     *     (tùy chọn auto_create_product_reports = false để tránh tạo trùng khi gọi tiếp POST /reports/products)
+     *  2. Theo TH5 gốc: chỉ gửi { order_id } -> tự gọi Order Service lấy chi tiết đơn & tính toán.
      *
      * @param Request $request
      * @return JsonResponse
@@ -256,8 +383,92 @@ class ReportController extends Controller
      */
     public function storeOrderReport(Request $request): JsonResponse
     {
+        $hasItems = $request->has('items') && is_array($request->input('items')) && count($request->input('items')) > 0;
+
+        if ($hasItems) {
+            $this->validate($request, [
+                'order_id' => 'required|integer|min:1',
+                'items' => 'required|array|min:1',
+                'items.*.product_id' => 'required|integer|min:1',
+                'items.*.total_sold' => 'required|integer|min:0',
+                'items.*.revenue' => 'required|numeric|min:0',
+                'items.*.cost' => 'nullable|numeric|min:0',
+                'auto_create_product_reports' => 'nullable|boolean',
+            ], [
+                'order_id.required' => 'Mã đơn hàng (order_id) là bắt buộc.',
+                'items.required' => 'Danh sách chi tiết sản phẩm (items) là bắt buộc.',
+            ]);
+
+            $orderId = (int) $request->input('order_id');
+            $token = $request->bearerToken();
+
+            // Kiểm tra trạng thái đơn hàng tại Order Service nếu kết nối được (không lập báo cáo cho đơn cancelled)
+            $orderRes = $this->orderClient->getOrderById($orderId, $token);
+            if ($orderRes['success'] && !empty($orderRes['order'])) {
+                if (strtolower($orderRes['order']['status'] ?? '') === 'cancelled') {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Không thể tạo báo cáo cho đơn hàng #{$orderId} vì đơn đã bị hủy (cancelled).",
+                    ], 422);
+                }
+            }
+
+            $totalRevenue = 0.0;
+            $totalCost = 0.0;
+            $normalizedItems = [];
+
+            foreach ($request->input('items') as $it) {
+                $pRevenue = round((float) $it['revenue'], 2);
+                $pCost = (isset($it['cost']) && $it['cost'] !== '')
+                    ? round((float) $it['cost'], 2)
+                    : round($pRevenue * 0.70, 2);
+                $pProfit = round($pRevenue - $pCost, 2);
+
+                $totalRevenue += $pRevenue;
+                $totalCost += $pCost;
+
+                $normalizedItems[] = [
+                    'product_id' => (int) $it['product_id'],
+                    'total_sold' => (int) $it['total_sold'],
+                    'revenue' => $pRevenue,
+                    'cost' => $pCost,
+                    'profit' => $pProfit,
+                ];
+            }
+
+            $totalRevenue = round($totalRevenue, 2);
+            $totalCost = round($totalCost, 2);
+            $totalProfit = round($totalRevenue - $totalCost, 2);
+
+            $orderReport = OrderReport::create([
+                'order_id' => $orderId,
+                'total_revenue' => $totalRevenue,
+                'total_cost' => $totalCost,
+                'total_profit' => $totalProfit,
+            ]);
+
+            $autoCreateProducts = filter_var($request->input('auto_create_product_reports', false), FILTER_VALIDATE_BOOLEAN);
+            if ($autoCreateProducts) {
+                foreach ($normalizedItems as $it) {
+                    ProductReport::create(array_merge($it, [
+                        'order_report_id' => $orderReport->id,
+                    ]));
+                }
+            }
+
+            $orderReport->load('productReports');
+
+            return response()->json([
+                'success' => true,
+                'message' => "Tạo báo cáo cho đơn hàng #{$orderId} thành công.",
+                'data' => $orderReport,
+            ], 201);
+        }
+
+        // Chế độ TH5 gốc: chỉ gửi { order_id }
         $this->validate($request, [
             'order_id' => 'required|integer|min:1',
+            'auto_create_product_reports' => 'nullable|boolean',
         ], [
             'order_id.required' => 'Mã đơn hàng (order_id) là bắt buộc.',
         ]);
@@ -275,6 +486,13 @@ class ReportController extends Controller
         }
         $order = $orderRes['order'];
 
+        if (strtolower($order['status'] ?? '') === 'cancelled') {
+            return response()->json([
+                'success' => false,
+                'message' => "Không thể tạo báo cáo cho đơn hàng #{$orderId} vì đơn đã bị hủy (cancelled).",
+            ], 422);
+        }
+
         // 2. Nghiệp vụ tính toán: Doanh thu, Chi phí, Lợi nhuận đơn hàng
         $totalRevenue = (float) ($order['total_amount'] ?? $order['total_price'] ?? 0);
         $totalCost = round($totalRevenue * 0.70, 2); // Chi phí nhập sản phẩm ước tính 70%
@@ -288,8 +506,9 @@ class ReportController extends Controller
             'total_profit' => $totalProfit,
         ]);
 
-        // 4. Nếu đơn hàng có chi tiết các mặt hàng items, tạo các bản ghi product_reports liên kết
-        if (isset($order['items']) && is_array($order['items'])) {
+        // 4. Nếu đơn hàng có chi tiết các mặt hàng items và bật auto_create_product_reports (mặc định true cho TH5)
+        $autoCreateProducts = filter_var($request->input('auto_create_product_reports', true), FILTER_VALIDATE_BOOLEAN);
+        if ($autoCreateProducts && isset($order['items']) && is_array($order['items'])) {
             foreach ($order['items'] as $it) {
                 $pRevenue = (float) ($it['total_price'] ?? 0);
                 $pCost = round($pRevenue * 0.70, 2);

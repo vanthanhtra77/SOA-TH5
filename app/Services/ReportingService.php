@@ -48,8 +48,21 @@ class ReportingService
 
         foreach ($orders as $o) {
             $status = strtolower($o['status'] ?? 'pending');
-            $qty = (int) ($o['quantity'] ?? 0);
-            $orderTotal = (float) ($o['total_price'] ?? 0);
+
+            if (isset($o['items']) && is_array($o['items']) && count($o['items']) > 0) {
+                $qty = 0;
+                $orderTotal = 0.0;
+                foreach ($o['items'] as $it) {
+                    $qty += (int) ($it['quantity'] ?? 0);
+                    $orderTotal += (float) ($it['total_price'] ?? ((float) ($it['unit_price'] ?? 0) * (int) ($it['quantity'] ?? 0)));
+                }
+                if ($orderTotal <= 0 && isset($o['total_amount'])) {
+                    $orderTotal = (float) $o['total_amount'];
+                }
+            } else {
+                $qty = (int) ($o['quantity'] ?? 0);
+                $orderTotal = (float) ($o['total_amount'] ?? $o['total_price'] ?? 0);
+            }
 
             if ($status === 'cancelled') {
                 $cancelledCount++;
@@ -103,23 +116,43 @@ class ReportingService
         $products = $productsRes['products'] ?? [];
         $orders = $ordersRes['orders'] ?? [];
 
-        // Gom nhóm số lượng bán và doanh thu theo product_id
+        // Gom nhóm số lượng bán và doanh thu theo product_id (duyệt mảng items[] để tính đúng đơn nhiều sản phẩm)
         $salesByProduct = [];
         foreach ($orders as $o) {
             $status = strtolower($o['status'] ?? 'pending');
             if ($status === 'cancelled') continue;
 
-            $pId = (int) ($o['product_id'] ?? 0);
-            if (!isset($salesByProduct[$pId])) {
-                $salesByProduct[$pId] = [
-                    'sold_quantity' => 0,
-                    'revenue' => 0.0,
-                    'orders_count' => 0,
-                ];
+            if (isset($o['items']) && is_array($o['items']) && count($o['items']) > 0) {
+                foreach ($o['items'] as $it) {
+                    $pId = (int) ($it['product_id'] ?? 0);
+                    if ($pId <= 0) continue;
+                    if (!isset($salesByProduct[$pId])) {
+                        $salesByProduct[$pId] = [
+                            'sold_quantity' => 0,
+                            'revenue' => 0.0,
+                            'orders_count' => 0,
+                        ];
+                    }
+                    $qty = (int) ($it['quantity'] ?? 0);
+                    $rev = (float) ($it['total_price'] ?? ((float) ($it['unit_price'] ?? 0) * $qty));
+                    $salesByProduct[$pId]['sold_quantity'] += $qty;
+                    $salesByProduct[$pId]['revenue'] += $rev;
+                    $salesByProduct[$pId]['orders_count']++;
+                }
+            } else {
+                $pId = (int) ($o['product_id'] ?? 0);
+                if ($pId <= 0) continue;
+                if (!isset($salesByProduct[$pId])) {
+                    $salesByProduct[$pId] = [
+                        'sold_quantity' => 0,
+                        'revenue' => 0.0,
+                        'orders_count' => 0,
+                    ];
+                }
+                $salesByProduct[$pId]['sold_quantity'] += (int) ($o['quantity'] ?? 0);
+                $salesByProduct[$pId]['revenue'] += (float) ($o['total_amount'] ?? $o['total_price'] ?? 0);
+                $salesByProduct[$pId]['orders_count']++;
             }
-            $salesByProduct[$pId]['sold_quantity'] += (int) ($o['quantity'] ?? 0);
-            $salesByProduct[$pId]['revenue'] += (float) ($o['total_price'] ?? 0);
-            $salesByProduct[$pId]['orders_count']++;
         }
 
         $report = [];
@@ -186,7 +219,7 @@ class ReportingService
                 $statusCount[$status] = 1;
             }
 
-            $totalPrice = (float) ($o['total_price'] ?? 0);
+            $totalPrice = (float) ($o['total_amount'] ?? $o['total_price'] ?? 0);
             $cost = round($totalPrice * self::COST_RATIO, 2);
             $profit = round($totalPrice - $cost, 2);
 
@@ -194,11 +227,21 @@ class ReportingService
                 $totalRevenue += $totalPrice;
             }
 
+            $qtySum = (int) ($o['quantity'] ?? 0);
+            $productLabel = $o['product_name'] ?? 'Sản phẩm';
+            if (isset($o['items']) && is_array($o['items']) && count($o['items']) > 0) {
+                $qtySum = array_sum(array_map(fn($it) => (int) ($it['quantity'] ?? 0), $o['items']));
+                $names = array_values(array_unique(array_filter(array_map(fn($it) => $it['product_name'] ?? null, $o['items']))));
+                if (!empty($names)) {
+                    $productLabel = implode(', ', $names);
+                }
+            }
+
             $orderList[] = [
                 'id' => $o['id'] ?? 0,
-                'user_name' => $o['user_name'] ?? 'student',
-                'product_name' => $o['product_name'] ?? 'Sản phẩm',
-                'quantity' => (int) ($o['quantity'] ?? 0),
+                'user_name' => $o['customer_name'] ?? $o['user_name'] ?? 'student',
+                'product_name' => $productLabel,
+                'quantity' => $qtySum,
                 'total_price' => $totalPrice,
                 'estimated_cost' => $cost,
                 'estimated_profit' => $status !== 'cancelled' ? $profit : 0.0,
